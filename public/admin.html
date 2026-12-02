@@ -286,6 +286,11 @@ function renderAccount() {
         <div class="row"><button class="btn primary" type="submit">Save</button><span class="note" id="supMsg" role="status"></span></div>
       </form>
       <div class="panel stack">
+        <h2>Backup</h2>
+        <p class="note">Downloads every business, review and demo request as one file. Do this once a month and keep the file somewhere safe. Passwords are not included.</p>
+        <div class="row"><button class="btn primary" type="button" data-act="backup">Download backup</button><span class="note" id="bkMsg" role="status"></span></div>
+      </div>
+      <div class="panel stack">
         <h2>Sign-in pages</h2>
         <div><div class="note">Clients sign in here</div><div class="mono">${esc(location.origin)}/login</div></div>
         <div><div class="note">Businesses request a demo here (requests show in the Requests tab)</div><div class="mono">${esc(location.origin)}/demo</div></div>
@@ -297,6 +302,17 @@ function renderAccount() {
 $('#main').addEventListener('click', async (e) => {
   const b = e.target.closest('button'); if (!b) return;
   const find = (id) => clients.find((c) => c.id === id);
+  if (b.dataset.act === 'backup') {
+    b.disabled = true; $('#bkMsg').textContent = 'Preparing…';
+    try {
+      const d = await api('admin/export');
+      const url = URL.createObjectURL(new Blob([JSON.stringify(d, null, 2)], { type: 'application/json' }));
+      const a = document.createElement('a'); a.href = url; a.download = 'stattap-backup-' + d.exportedAt.slice(0, 10) + '.json';
+      document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 2000);
+      $('#bkMsg').textContent = `Saved: ${d.counts.businesses} businesses, ${d.counts.reviews} reviews, ${d.counts.requests} requests.`;
+    } catch (err) { $('#bkMsg').textContent = err.message; }
+    b.disabled = false; return;
+  }
   if (b.dataset.act === 'add') { editing = null; creds = null; prefill = null; go('form'); }
   if (b.dataset.setup) {
     const r = requests.find((x) => x.id === b.dataset.setup);

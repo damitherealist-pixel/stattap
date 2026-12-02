@@ -516,6 +516,14 @@ export default async (req) => {
       return json(fullClient(c));
     }
 
+    // A full copy of StatTap's data for safekeeping. Password hashes and sign-in keys are left out.
+    if (route === "admin/export" && m === "GET") {
+      const keysOf = async (prefix) => (await s.list({ prefix })).blobs.map((x) => x.key);
+      const businesses = (await getMany(s, await keysOf("clients/"))).map(({ pwSalt, pwHash, ver, ...rest }) => rest);
+      const reviews = await getMany(s, await keysOf("reviews/"));
+      const requests = await getMany(s, await keysOf("requests/"));
+      return json({ exportedAt: new Date().toISOString(), counts: { businesses: businesses.length, reviews: reviews.length, requests: requests.length }, businesses, reviews, requests });
+    }
     if (route === "admin/requests" && m === "GET") {
       const { blobs } = await s.list({ prefix: "requests/" });
       const requests = (await getMany(s, blobs.map((x) => x.key))).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
