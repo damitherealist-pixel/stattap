@@ -24,6 +24,7 @@
       <div class="tabs" role="tablist">
         <button role="tab" data-view="list" aria-selected="true">Businesses<span id="trialBadge" class="pill warn" style="margin-left:6px" hidden></span></button>
         <button role="tab" data-view="requests" aria-selected="false">Requests<span id="reqBadge" class="pill warn" style="margin-left:6px" hidden></span></button>
+        <button role="tab" data-view="support" aria-selected="false">Support<span id="supBadge" class="pill warn" style="margin-left:6px" hidden></span></button>
         <button role="tab" data-view="account" aria-selected="false">Account</button>
       </div>
       <button class="btn" id="signOut">Sign out</button>
@@ -53,6 +54,7 @@ const { $, esc, api, fmt, deltaHtml, copy, reviewLink } = RD;
 const KEY = 'rd-owner-token';
 let view = 'list', clients = [], editing = null, confirmDel = null, confirmReset = null, dash = null, setupMode = false, creds = null, listMsg = '';
 let industries = [], support = '', requests = [], reqMsg = '', confirmReqDel = null, prefill = null, confirmEnd = null;
+let tickets = [], ticketMsg = '', ticketFilter = 'open';
 api('industries').then((d) => { industries = d.industries || []; if (view === 'form') renderForm(); }).catch(() => {});
 try { RD.token = localStorage.getItem(KEY); } catch (e) {}
 const setToken = (t) => { RD.token = t; try { t ? localStorage.setItem(KEY, t) : localStorage.removeItem(KEY); } catch (e) {} };
@@ -72,7 +74,7 @@ function show() {
   $('#authView').hidden = inApp; $('#nav').hidden = !inApp;
   if (!inApp) { checkSetup(); return; }
   go(view === 'dash' ? 'list' : view);
-  loadRequests(); if (view !== 'list') loadClients();
+  loadRequests(); loadTickets(); if (view !== 'list') loadClients();
 }
 $('#showPw').addEventListener('change', (e) => { const t = e.target.checked ? 'text' : 'password'; $('#aPass').type = t; $('#aPass2').type = t; });
 $('#authForm').addEventListener('submit', async (e) => {
@@ -102,6 +104,7 @@ function go(v) {
   if (v === 'list') { renderList(); loadClients(); }
   if (v === 'form') renderForm();
   if (v === 'requests') { renderRequests(); loadRequests(); }
+  if (v === 'support') { renderTickets(); loadTickets(); }
   if (v === 'account') { renderAccount(); api('support').then((d) => { support = d.contact || ''; const el = $('#supContact'); if (el && !el.value) el.value = support; }).catch(() => {}); }
 }
 async function loadRequests() {
@@ -132,6 +135,46 @@ function renderRequests() {
           </div>
         </article>`).join('') : '<div class="panel empty">No demo requests yet. They appear here when someone fills in the form on your homepage.</div>'}
     </div>`;
+}
+/* ---------- Support requests from clients' dashboards ---------- */
+async function loadTickets() {
+  try { tickets = (await api('admin/tickets')).tickets; ticketMsg = ''; }
+  catch (e) { ticketMsg = e.message; }
+  const n = tickets.filter((t) => t.status === 'open').length, badge = $('#supBadge');
+  if (badge) { badge.hidden = !n; badge.textContent = n ? n + ' open' : ''; }
+  if (view === 'support') renderTickets();
+}
+function renderTickets() {
+  const when = (t) => new Date(t).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+  const list = tickets.filter((t) => ticketFilter === 'all' || t.status === ticketFilter);
+  const contactLink = (v) => /@/.test(v) ? `<a href="mailto:${esc(v)}">${esc(v)}</a>` : /\d{7,}/.test(v.replace(/\D/g, '')) ? `<a href="tel:${esc(v.replace(/[^\d+]/g, ''))}">${esc(v)}</a>` : esc(v);
+  $('#main').innerHTML = `
+    <div class="stack">
+      <div class="row spread"><h2>Support requests</h2>
+        <label class="note" style="display:flex;align-items:center;gap:8px">Show
+          <select id="tkFilter"><option value="open" ${ticketFilter === 'open' ? 'selected' : ''}>Open</option><option value="resolved" ${ticketFilter === 'resolved' ? 'selected' : ''}>Resolved</option><option value="all" ${ticketFilter === 'all' ? 'selected' : ''}>All</option></select></label></div>
+      <p class="note">Messages businesses send from the Support tab in their dashboard. Your reply shows up there for them.</p>
+      ${ticketMsg ? `<div class="error">${esc(ticketMsg)}</div>` : ''}
+      ${list.length ? list.map((t) => `
+        <article class="panel biz">
+          <div class="row spread"><h3>${esc(t.business)}</h3><span class="pill ${t.status === 'resolved' ? 'on' : 'warn'}">${t.status === 'resolved' ? 'Resolved' : 'Open'}</span></div>
+          <p class="note">${esc(t.topic)} · ${esc(when(t.createdAt))}${t.replyTo ? ' · Reach them at ' + contactLink(t.replyTo) : ''}</p>
+          <p style="margin:0;white-space:pre-wrap;overflow-wrap:anywhere">${esc(t.message)}</p>
+          ${(t.replies || []).map((r) => `<div class="callout"><strong>You replied · ${esc(when(r.at))}</strong><span style="white-space:pre-wrap">${esc(r.body)}</span></div>`).join('')}
+          <form class="form" data-ticket="${esc(t.id)}" novalidate>
+            <label for="tr-${esc(t.id)}">Reply <small>Shown in their dashboard</small><textarea id="tr-${esc(t.id)}" maxlength="2000" rows="2"></textarea></label>
+            <div class="row">
+              <button class="btn primary" type="submit">Send reply</button>
+              <button class="btn" type="button" data-tkstatus="${esc(t.id)}" data-to="${t.status === 'resolved' ? 'open' : 'resolved'}">${t.status === 'resolved' ? 'Reopen' : 'Mark resolved'}</button>
+              <button class="btn ghost" type="button" data-open="${esc(t.clientId)}">Open their dashboard</button>
+            </div>
+          </form>
+        </article>`).join('') : `<div class="panel empty">${ticketFilter === 'open' ? 'No open support requests.' : 'Nothing here yet.'} Businesses can write to you from the Support tab in their dashboard.</div>`}
+    </div>`;
+}
+async function patchTicket(body) {
+  try { await api('admin/tickets', { method: 'PATCH', body: JSON.stringify(body) }); } catch (err) { ticketMsg = err.message; }
+  loadTickets();
 }
 async function loadClients() {
   try { clients = (await api('admin/clients')).clients; listMsg = ''; }
@@ -329,6 +372,7 @@ $('#main').addEventListener('click', async (e) => {
     catch (err) { listMsg = err.message; }
     confirmEnd = null; loadClients();
   }
+  if (b.dataset.tkstatus) { b.disabled = true; patchTicket({ id: b.dataset.tkstatus, status: b.dataset.to }); return; }
   if (b.dataset.reqdel) { confirmReqDel = b.dataset.reqdel; renderRequests(); }
   if (b.dataset.act === 'reqdelno') { confirmReqDel = null; renderRequests(); }
   if (b.dataset.reqdelyes) {
@@ -369,12 +413,20 @@ $('#main').addEventListener('click', async (e) => {
 });
 $('#main').addEventListener('change', async (e) => {
   if (e.target.id === 'fInd') { fillQs(null); return; }
+  if (e.target.id === 'tkFilter') { ticketFilter = e.target.value; renderTickets(); return; }
   const t = e.target; if (!t.dataset.reqstatus) return;
   try { await api('admin/requests', { method: 'PATCH', body: JSON.stringify({ id: t.dataset.reqstatus, status: t.value }) }); loadRequests(); }
   catch (err) { reqMsg = err.message; renderRequests(); }
 });
 $('#main').addEventListener('submit', async (e) => {
   e.preventDefault();
+  if (e.target.dataset.ticket) {
+    const ta = e.target.querySelector('textarea'), reply = ta.value.trim();
+    if (!reply) { ta.focus(); return; }
+    e.target.querySelector('button[type=submit]').disabled = true;
+    patchTicket({ id: e.target.dataset.ticket, reply });
+    return;
+  }
   if (e.target.id === 'clientForm') {
     const pw = $('#fPass').value.trim(), email = $('#fEmail').value.trim();
     // Tidy the address: "Joe's Pizza" -> "joes-pizza".

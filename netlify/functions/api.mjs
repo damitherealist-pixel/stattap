@@ -403,6 +403,28 @@ export default async (req) => {
     if (!isOwner && who.client.mustChange && route !== "me/password")
       return json({ error: "Choose a new password to continue.", mustChange: true }, 403);
 
+    /* ----- Support requests: a client writes to the StatTap owner from their dashboard ----- */
+    const HELP_TOPICS = ["Question", "Problem with cards or reviews", "Billing", "Change my plan", "Other"];
+    if (route === "help" && m === "GET" && !isOwner) {
+      const { blobs } = await s.list({ prefix: "tickets/" });
+      const mine = (await getMany(s, blobs.map((x) => x.key))).filter((t) => t.clientId === who.client.id)
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+      const cfg = await s.get("config/support", { type: "json" });
+      return json({ tickets: mine, contact: cfg?.contact || "" });
+    }
+    if (route === "help" && m === "POST" && !isOwner) {
+      if (await overLimit(s, req, "help", 10)) return json({ error: "Too many messages. Try again in a while." }, 429);
+      const b = await readBody();
+      const topic = HELP_TOPICS.includes(b.topic) ? b.topic : "Other";
+      const message = clean(b.message, 2000);
+      if (message.length < 5) return json({ error: "Tell us a little more about what you need." }, 400);
+      const id = `${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`;
+      const t = { id, clientId: who.client.id, business: who.client.name, topic, message,
+        replyTo: clean(b.replyTo, 120) || who.client.loginEmail || "", status: "open", replies: [], createdAt: new Date().toISOString() };
+      await s.setJSON(`tickets/${id}`, t);
+      return json(t);
+    }
+
     /* ----- Owner only ----- */
     if (route.startsWith("admin/") && !isOwner) return json({ error: "Not allowed" }, 403);
 
@@ -522,7 +544,24 @@ export default async (req) => {
       const businesses = (await getMany(s, await keysOf("clients/"))).map(({ pwSalt, pwHash, ver, ...rest }) => rest);
       const reviews = await getMany(s, await keysOf("reviews/"));
       const requests = await getMany(s, await keysOf("requests/"));
-      return json({ exportedAt: new Date().toISOString(), counts: { businesses: businesses.length, reviews: reviews.length, requests: requests.length }, businesses, reviews, requests });
+      const tickets = await getMany(s, await keysOf("tickets/"));
+      return json({ exportedAt: new Date().toISOString(), counts: { businesses: businesses.length, reviews: reviews.length, requests: requests.length, supportRequests: tickets.length }, businesses, reviews, requests, supportRequests: tickets });
+    }
+    if (route === "admin/tickets" && m === "GET") {
+      const { blobs } = await s.list({ prefix: "tickets/" });
+      const tickets = (await getMany(s, blobs.map((x) => x.key))).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+      return json({ tickets });
+    }
+    if (route === "admin/tickets" && m === "PATCH") {
+      const b = await readBody();
+      if (!/^[a-z0-9-]{6,64}$/.test(String(b.id || ""))) return json({ error: "Invalid id" }, 400);
+      const t = await s.get(`tickets/${b.id}`, { type: "json" });
+      if (!t) return json({ error: "Request not found" }, 404);
+      if (["open", "resolved"].includes(b.status)) t.status = b.status;
+      const reply = clean(b.reply, 2000);
+      if (reply) { t.replies = [...(t.replies || []), { body: reply, at: new Date().toISOString() }]; }
+      await s.setJSON(`tickets/${t.id}`, t);
+      return json(t);
     }
     if (route === "admin/requests" && m === "GET") {
       const { blobs } = await s.list({ prefix: "requests/" });

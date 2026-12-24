@@ -179,7 +179,7 @@
   /* ---------- Dashboard ---------- */
   function Dashboard(root, { clientId = null, isOwner = false, onBack = null, onToken = null } = {}) {
     const st = { data: null, tab: 'reviews', cat: 'all', star: 'all', status: 'all', sort: 'new', week: 0, qr: false };
-    try { const t = localStorage.getItem('rd-dtab'); if (['reviews', 'report', 'settings'].includes(t)) st.tab = t; } catch (e) {}
+    try { const t = localStorage.getItem('rd-dtab'); if (['reviews', 'report', 'settings'].includes(t) || (t === 'support' && !isOwner)) st.tab = t; } catch (e) {}
     root.innerHTML = '<div class="panel empty">Loading reviews…</div>';
     const q = clientId ? '?id=' + encodeURIComponent(clientId) : '';
 
@@ -202,7 +202,7 @@
         ${isOwner ? `<div class="backbar row" style="margin-bottom:14px"><button class="btn ghost" data-act="back">← All businesses</button><span class="note">You are viewing this business as the owner.</span></div>` : ''}
         <div class="row spread" style="margin-bottom:16px">
           <div class="row"><span class="dot" style="background:${esc(c.color)}"></span><h2 style="font-size:1.35rem">${esc(c.name)}</h2></div>
-          <div class="tabs" role="tablist">${[['reviews', 'Reviews'], ['report', 'Weekly report'], ['settings', 'Settings']]
+          <div class="tabs" role="tablist">${[['reviews', 'Reviews'], ['report', 'Weekly report'], ['settings', 'Settings'], ...(isOwner ? [] : [['support', 'Support']])]
             .map(([k, l]) => `<button role="tab" data-tab="${k}" aria-selected="${st.tab === k}">${l}</button>`).join('')}</div>
         </div>
         ${c.plan === 'trial' ? `<div class="callout" style="margin-bottom:16px"><strong>${c.trialDaysLeft > 0
@@ -214,7 +214,8 @@
     }
     function renderPane() {
       const pane = $('#pane', root); if (!pane) return;
-      pane.innerHTML = st.tab === 'report' ? paneReport() : st.tab === 'settings' ? paneSettings() : paneReviews();
+      pane.innerHTML = st.tab === 'report' ? paneReport() : st.tab === 'settings' ? paneSettings() : st.tab === 'support' ? paneSupport() : paneReviews();
+      if (st.tab === 'support' && !st.help && !st.helpLoading) loadHelp();
       if (st.tab === 'settings' && st.qr) { const b = $('#qrbox', root); if (b) b.innerHTML = qrSvg(reviewLink(st.data.client)); }
     }
 
@@ -386,6 +387,44 @@
         </div>`;
     }
 
+    /* ----- Support tab: the client writes to the StatTap owner ----- */
+    const HELP_TOPICS = ['Question', 'Problem with cards or reviews', 'Billing', 'Change my plan', 'Other'];
+    async function loadHelp() {
+      st.helpLoading = true;
+      try { st.help = await api('help'); } catch (e) { st.help = { tickets: [], contact: '', error: e.message }; }
+      st.helpLoading = false;
+      if (st.tab === 'support') renderPane();
+    }
+    function paneSupport() {
+      const h = st.help;
+      const when = (t) => new Date(t).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+      return `
+        <div class="grid2">
+          <div class="panel stack">
+            <h3>Contact StatTap</h3>
+            <p class="note">Questions, card problems, billing or a plan change: send a message and StatTap will get back to you, usually within one business day.</p>
+            <form id="helpForm" class="form" novalidate>
+              <label for="hTopic">What's it about?<select id="hTopic">${HELP_TOPICS.map((t) => `<option>${esc(t)}</option>`).join('')}</select></label>
+              <label for="hMsg">Message<textarea id="hMsg" maxlength="2000" required placeholder="How can we help?"></textarea></label>
+              <label for="hReply">Best email or phone to reach you <small>Optional</small><input id="hReply" type="text" maxlength="120" value="${esc(st.data.client.loginEmail || '')}"></label>
+              <button class="btn primary" type="submit">Send to StatTap</button>
+              <p class="note" id="hNote" role="status"></p>
+            </form>
+            ${h && h.contact ? `<p class="note">Urgent? Reach StatTap directly: <strong>${esc(h.contact)}</strong></p>` : ''}
+          </div>
+          <div class="panel stack" style="align-content:start">
+            <h3>Your messages</h3>
+            ${!h ? '<p class="note">Loading…</p>' : h.error ? `<p class="error">${esc(h.error)}</p>` : !h.tickets.length ? '<p class="note">No messages yet.</p>' :
+              '<div style="display:grid;gap:12px;align-content:start">' + h.tickets.map((t) => `<article class="help-item" style="border-top:1px solid var(--line,#e5e7eb);padding-top:10px">
+                <div class="row spread"><strong>${esc(t.topic)}</strong><span class="pill ${t.status === 'resolved' ? 'on' : 'warn'}">${t.status === 'resolved' ? 'Resolved' : 'Open'}</span></div>
+                <p class="note">${esc(when(t.createdAt))}</p>
+                <p style="white-space:pre-wrap;overflow-wrap:anywhere;margin:4px 0">${esc(t.message)}</p>
+                ${(t.replies || []).map((r) => `<div class="callout" style="margin-top:6px"><strong>StatTap replied · ${esc(when(r.at))}</strong><span style="white-space:pre-wrap">${esc(r.body)}</span></div>`).join('')}
+              </article>`).join('') + '</div>'}
+          </div>
+        </div>`;
+    }
+
     async function saveSettings(patch, msgEl) {
       try {
         const c = await api('settings', { method: 'POST', body: JSON.stringify({ clientId: st.data.client.id, ...patch }) });
@@ -441,6 +480,18 @@
       if (e.target.id === 'settingsForm') {
         await saveSettings({ google: $('#sGoogle', root).value, contact: $('#sContact', root).value, color: $('#sColor', root).value, facebook: $('#sFb', root).value.trim(), tripadvisor: $('#sTa', root).value.trim(),
           ...(isOwner ? { ...($('#sAuto', root) ? { autoGoogle: $('#sAuto', root).checked } : {}), fbOn: $('#sFbOn', root).checked, taOn: $('#sTaOn', root).checked } : {}) }, $('#sMsg', root));
+      }
+      if (e.target.id === 'helpForm') {
+        const note = $('#hNote', root), btn = e.target.querySelector('button[type=submit]');
+        const message = $('#hMsg', root).value.trim();
+        if (message.length < 5) { note.textContent = 'Tell us a little more about what you need.'; return; }
+        btn.disabled = true; note.textContent = 'Sending…';
+        try {
+          await api('help', { method: 'POST', body: JSON.stringify({ topic: $('#hTopic', root).value, message, replyTo: $('#hReply', root).value.trim() }) });
+          st.help = null; await loadHelp();
+          const n2 = $('#hNote', root); if (n2) n2.textContent = 'Sent. StatTap will get back to you soon.';
+        } catch (err) { note.textContent = err.message; btn.disabled = false; }
+        return;
       }
       if (e.target.id === 'pwForm') {
         const msg = $('#pMsg', root);
